@@ -40,12 +40,14 @@ frontend/  SolidJS SPA — Solid Router, Solid Query, Solid Virtual
 
 ## Requirements
 
-- Bun 1.4+
+- Bun 1.5+
 
 No native modules and no compiler toolchain: SQLite, image processing, globbing,
 HTTP serving and `.env` loading are all Bun built-ins. The only runtime
-dependency is `music-metadata`, which is pure JavaScript and gets bundled into
-the build output — the production image ships a single JS file and no
+dependency is `music-metadata`, which is pure JavaScript and gets compiled in —
+the production image is plain Alpine with one native executable, built by
+`bun run --filter backend build:bin` (Bun's ahead-of-time compiler, with
+`--trim`), plus the frontend's static files. It ships no Bun and no
 `node_modules`.
 
 ## Persistence model

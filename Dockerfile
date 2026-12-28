@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.7
 
 # ──────────────────────────────────────────────────────────── builder
-# Bundles the backend to a single JS file and builds the frontend. Both run
-# under Bun, so this stage needs no Node and no compiler toolchain: nothing in
-# the dependency tree is a native module.
-FROM oven/bun:1.4.0-alpine AS builder
+# Compiles the backend ahead of time to one native executable and builds the
+# frontend. Both run under Bun, so this stage needs no Node and no compiler
+# toolchain: nothing in the dependency tree is a native module.
+FROM oven/bun:1.5.0-alpine AS builder
 
 WORKDIR /app
 
@@ -19,11 +19,15 @@ RUN --mount=type=cache,id=bun,target=/root/.bun/install/cache \
 COPY backend ./backend
 COPY frontend ./frontend
 
-# One bundled file. schema.sql and the migrations are imported as text, so they
-# are inlined rather than copied alongside, and music-metadata — the only
-# runtime dependency — is bundled in as well, so the runtime stage needs no
-# node_modules at all.
-RUN cd backend && bun run build
+# One native executable (`bun compile`, Bun 1.5's AOT compiler), carrying its
+# own runtime. schema.sql and the migrations are imported as text, so they are
+# compiled in rather than copied alongside, and music-metadata — the only
+# runtime dependency — is compiled in as well, so the runtime stage needs
+# neither node_modules nor Bun. `--trim` drops the Bun and Node APIs the server
+# never calls; `--no-compile-autoload-dotenv` keeps a stray .env in the image
+# or a bind mount from overriding the configuration below. The build also
+# type-checks, so a type error fails the image build.
+RUN cd backend && bun run build:bin
 
 # VITE_* env vars are read by Vite at build time and baked into the bundle.
 # - VITE_DEFAULT_MUSIC_ROOT: in-container mount point used by the sync flow.
@@ -35,12 +39,20 @@ ENV VITE_DEFAULT_MUSIC_ROOT=/music \
 RUN cd frontend && bunx --bun vite build
 
 # ──────────────────────────────────────────────────────────── runtime
-FROM oven/bun:1.4.0-alpine
+# Plain Alpine: the executable needs only musl plus the C++ runtime. Keep this
+# on the same Alpine release as the builder image above, so the libstdc++ the
+# binary was linked against matches the one it loads.
+FROM alpine:3.24
+
+RUN apk add --no-cache libstdc++ libgcc
 
 WORKDIR /app
 
-COPY --from=builder /app/backend/dist   ./backend/dist
-COPY --from=builder /app/frontend/dist  ./frontend/dist
+# The frontend stays on disk: the server reads it from
+# SPINDLE_FRONTEND_STATIC_DIR at runtime, with ETag and Cache-Control taken
+# from each file.
+COPY --from=builder /app/backend/dist/spindle  ./spindle
+COPY --from=builder /app/frontend/dist         ./frontend/dist
 
 ENV NODE_ENV=production \
     PORT=1990 \
@@ -51,6 +63,5 @@ EXPOSE 1990
 VOLUME ["/data", "/music"]
 
 # No init process: the server installs SIGTERM/SIGINT handlers and stops
-# itself, and it spawns no children to reap. `--no-env-file` keeps a stray
-# .env in the image or a bind mount from overriding the configuration above.
-CMD ["bun", "--no-env-file", "backend/dist/index.js"]
+# itself, and it spawns no children to reap.
+CMD ["/app/spindle"]
